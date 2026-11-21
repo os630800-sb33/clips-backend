@@ -1,3 +1,5 @@
+import { MintAuthorizationService } from './mint-authorization.service';
+import { NftMintAuthorizationController } from './nft-mint-authorization.controller';
 import { Module } from '@nestjs/common';
 import { IpfsUploadModule } from './ipfs-upload.module';
 import { NftOwnershipModule } from './nft-ownership.module';
@@ -30,6 +32,17 @@ import { NftTransferHistoryService } from './nft-transfer-history.service';
 import { NftMetadataRefreshService } from './nft-metadata-refresh.service';
 import { ClaimRoyaltyService } from './claim-royalty.service';
 import { RoyaltyClaimHistoryService } from './royalty-claim-history.service';
+import { SorobanContractController } from './soroban-contract.controller';
+import { AdminNftController } from './admin-nft.controller';
+import { NftFreezeAdminGuard } from './guards/nft-freeze-admin.guard';
+import { NftCollectionService } from './nft-collection.service';
+import { NftCollectionController } from './nft-collection.controller';
+import { NftMintStatusService } from './nft-mint-status.service';
+import { NftStandardQueriesService } from './nft-standard-queries.service';
+import { NftStandardQueriesController } from './nft-standard-queries.controller';
+import { SorobanFeeEstimationService } from './soroban-fee-estimation.service';
+import { ClipsModule } from '../clips/clips.module';
+import { BlockchainModule } from '../blockchain/blockchain.module';
 
 @Module({
   imports: [
@@ -41,6 +54,7 @@ import { RoyaltyClaimHistoryService } from './royalty-claim-history.service';
     RedisModule,
     ClipsModule,
     ConfigModule,
+    BlockchainModule,
   ],
   providers: [
     NftConfig,
@@ -53,8 +67,10 @@ import { RoyaltyClaimHistoryService } from './royalty-claim-history.service';
     BatchRoyaltyService,
     ClipRoyaltyService,
     NftMintGuard,
+    NftFreezeAdminGuard,
     RoyaltyConfigurationService,
     MintSignatureVerificationService,
+    MintAuthorizationService,
     AdminContractService,
     NftTransferService,
     NftTransferHistoryService,
@@ -63,12 +79,21 @@ import { RoyaltyClaimHistoryService } from './royalty-claim-history.service';
     NftApprovalService,
     ClaimRoyaltyService,
     RoyaltyClaimHistoryService,
+    NftMintStatusService,
+    NftCollectionService,
+    NftStandardQueriesService,
+    SorobanFeeEstimationService,
   ],
   controllers: [
+    NftMintAuthorizationController,
     NftController,
     PlatformRevenueController,
     BatchRoyaltyController,
     ClipRoyaltyController,
+    SorobanContractController,
+    AdminNftController,
+    NftCollectionController,
+    NftStandardQueriesController,
   ],
   exports: [
     NftService,
@@ -90,6 +115,10 @@ import { RoyaltyClaimHistoryService } from './royalty-claim-history.service';
     NftApprovalService,
     ClaimRoyaltyService,
     RoyaltyClaimHistoryService,
+    NftMintStatusService,
+    NftCollectionService,
+    NftStandardQueriesService,
+    SorobanFeeEstimationService,
   ],
 })
 export class NftModule {}

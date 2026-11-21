@@ -24,6 +24,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ParsePositiveIntPipe } from '../common/pipes';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -53,13 +54,17 @@ import { ClipResponseDto } from './dto/clip-response.dto';
 import type { BulkUpdateClipsDto } from './dto/bulk-update-clips.dto';
 import { BulkDeleteClipsDto } from './dto/bulk-delete-clips.dto';
 import { UpdateClipRoyaltyDto } from './dto/update-clip-royalty.dto';
+import {
+  SetRoyaltyBpsDto,
+  SetRoyaltyBpsResponseDto,
+} from './dto/set-royalty-bps.dto';
 import { DEFAULT_CLIP_ROYALTY_BPS } from './dto/create-clip.dto';
 
 /**
  * All clip endpoints require a valid JWT.
  * Protected via the @Auth() composite decorator (issue #850).
  */
-@ApiTags('clips')
+@ApiTags('Clips')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ description: 'Unauthorized — JWT token required' })
 @ApiInternalServerErrorResponse({ description: 'Internal server error' })
@@ -82,6 +87,7 @@ export class ClipsController {
    * Rate-limited to 5 active jobs per user.
    */
   @Post('generate')
+  @HttpCode(HttpStatus.ACCEPTED)
   @UseGuards(QueueRateLimitGuard)
   @QueueRateLimit({ queue: 'clip-generation', maxJobs: 5 })
   @ApiOperation({
@@ -91,8 +97,11 @@ export class ClipsController {
       'Returns the BullMQ job ID immediately; processing happens asynchronously.',
   })
   @ApiResponse({
-    status: 201,
-    description: 'Clip generation job queued successfully',
+    status: 202,
+    description: 'Clip generation job accepted and queued for processing',
+    schema: {
+      example: { jobId: 'clip-job-123', delayed: false, delayMs: 0 },
+    },
   })
   @ApiResponse({ status: 400, description: 'Invalid request data' })
   @ApiResponse({ status: 429, description: 'Too many active jobs (max 5)' })
@@ -178,11 +187,12 @@ export class ClipsController {
    */
   @Get(':id')
   @ApiOperation({ summary: 'Get a single clip by ID' })
-  @ApiParam({ name: 'id', description: 'Clip ID', type: Number })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
   @ApiOkResponse({ description: 'Clip found', type: ClipResponseDto })
   @ApiNotFoundResponse({ description: 'Clip not found' })
-  async findOne(@Param('id') id: string) {
-    const clip = await this.clipsService.findById(Number(id));
+  @ApiBadRequestResponse({ description: 'Invalid clip ID — must be a positive integer' })
+  async findOne(@Param('id', ParsePositiveIntPipe) id: number) {
+    const clip = await this.clipsService.findById(id);
     if (!clip) throw new NotFoundException(`Clip ${id} not found`);
     return clip;
   }
@@ -266,16 +276,16 @@ export class ClipsController {
       'Re-runs FFmpeg with the original timestamps, uploads a new version to ' +
       'Cloudinary and updates clipUrl + thumbnail. viralityScore and title are preserved.',
   })
-  @ApiParam({ name: 'id', description: 'Clip ID', type: Number })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
   @ApiResponse({ status: 200, description: 'Updated clip record with new clipUrl and thumbnail' })
   @ApiNotFoundResponse({ description: 'Clip not found' })
   @ApiForbiddenResponse({ description: 'Clip does not belong to the requesting user' })
   @ApiResponse({ status: 429, description: 'Too many active jobs' })
-  regenerate(@Param('id') id: string, @Req() req: Request) {
+  regenerate(@Param('id', ParsePositiveIntPipe) id: number, @Req() req: Request) {
     const userId: number = Number(
       (req as any).user?.id ?? (req.headers['x-user-id'] as string) ?? 0,
     );
-    return this.clipsService.regenerate(userId, Number(id));
+    return this.clipsService.regenerate(userId, id);
   }
 
   /**
@@ -289,12 +299,12 @@ export class ClipsController {
     description:
       'Update the auto-generated caption for a clip. Useful for customizing social media posts.',
   })
-  @ApiParam({ name: 'id', description: 'Clip ID', type: Number })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
   @ApiResponse({ status: 200, description: 'Caption updated' })
   @ApiBadRequestResponse({ description: 'caption is required and must be a string' })
   @ApiNotFoundResponse({ description: 'Clip not found' })
   async updateCaption(
-    @Param('id') id: string,
+    @Param('id', ParsePositiveIntPipe) id: number,
     @Body('caption') caption: string,
     @Req() req: Request,
   ) {
@@ -304,7 +314,7 @@ export class ClipsController {
     const userId: number = Number(
       (req as any).user?.id ?? (req.headers['x-user-id'] as string) ?? 0,
     );
-    return this.clipsService.updateCaption(Number(id), userId, caption);
+    return this.clipsService.updateCaption(id, userId, caption);
   }
 
   /**
@@ -320,7 +330,7 @@ export class ClipsController {
       'Configure creator royalty (0–1500 BPS) for a clip before minting. ' +
       '100 BPS = 1%. Defaults to 1000 (10%) when omitted.',
   })
-  @ApiParam({ name: 'id', description: 'Clip ID', type: Number })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
   @ApiOkResponse({
     description: 'Royalty BPS updated',
     schema: { example: { id: 42, royaltyBps: 1000 } },
@@ -329,7 +339,7 @@ export class ClipsController {
   @ApiForbiddenResponse({ description: 'Clip does not belong to the requesting user' })
   @ApiNotFoundResponse({ description: 'Clip not found' })
   async updateRoyalty(
-    @Param('id') id: string,
+    @Param('id', ParsePositiveIntPipe) id: number,
     @Body() dto: UpdateClipRoyaltyDto,
     @Req() req: Request,
   ) {
@@ -337,9 +347,61 @@ export class ClipsController {
       (req as any).user?.id ?? (req.headers['x-user-id'] as string) ?? 0,
     );
     return this.clipsService.updateRoyalty(
-      Number(id),
+      id,
       userId,
       dto.royaltyBps ?? DEFAULT_CLIP_ROYALTY_BPS,
     );
+  }
+
+  /**
+   * PATCH /clips/:id/royalty-bps
+   *
+   * Issue #747: Allow creators to configure a custom royalty percentage
+   * (0–15%) per clip before minting as an NFT.
+   */
+  @Patch(':id/royalty-bps')
+  @ApiOperation({
+    summary: 'Set clip NFT royalty BPS (Issue #747)',
+    description:
+      'Allow creators to configure a custom royalty percentage (0–15%) per clip before minting. ' +
+      'Defaults to 1000 BPS (10%) when omitted.',
+  })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
+  @ApiOkResponse({
+    description: 'Stored royalty in basis points',
+    type: SetRoyaltyBpsResponseDto,
+  })
+  @ApiBadRequestResponse({ description: 'royaltyBps must be 0–1500' })
+  @ApiForbiddenResponse({ description: 'Clip does not belong to the requesting user' })
+  @ApiNotFoundResponse({ description: 'Clip not found' })
+  async setRoyaltyBps(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SetRoyaltyBpsDto,
+    @Req() req: Request,
+  ) {
+    const userId: number = Number(
+      (req as any).user?.id ?? (req.headers['x-user-id'] as string) ?? 0,
+    );
+    return this.clipsService.setRoyaltyBps(id, userId, dto.royaltyBps);
+  }
+
+  /**
+   * GET /clips/:id/royalty-bps
+   *
+   * Get the current royalty BPS for a clip.
+   */
+  @Get(':id/royalty-bps')
+  @ApiOperation({
+    summary: 'Get clip NFT royalty BPS (Issue #747)',
+    description: 'Returns the configured royalty BPS for a clip, defaulting to 1000 (10%).',
+  })
+  @ApiParam({ name: 'id', description: 'Positive integer clip ID', type: Number, example: 42 })
+  @ApiOkResponse({
+    description: 'Current royalty BPS for the clip',
+    type: SetRoyaltyBpsResponseDto,
+  })
+  @ApiNotFoundResponse({ description: 'Clip not found' })
+  async getRoyaltyBps(@Param('id', ParseIntPipe) id: number) {
+    return this.clipsService.getRoyaltyBps(id);
   }
 }

@@ -20,11 +20,16 @@ import {
   ApiBadRequestResponse,
   ApiInternalServerErrorResponse,
   ApiPayloadTooLargeResponse,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage, memoryStorage } from 'multer';
 import { extname } from 'path';
 import type { Request } from 'express';
+import {
+  QueueRateLimitGuard,
+  QueueRateLimit,
+} from '../common/guards/queue-rate-limit.guard';
 import { VideoUploadService } from './video-upload.service';
 import { Auth } from '../auth/decorators/auth.decorator';
 import {
@@ -34,8 +39,10 @@ import {
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { VideoUploadMetadataDto, SUPPORTED_VIDEO_FORMATS, VIDEO_TITLE_MAX, VIDEO_DESCRIPTION_MAX } from './dto/video-upload-metadata.dto';
 
-const ALLOWED_EXTENSIONS = ['.mp4', '.mov', '.avi', '.webm'];
+
+const ALLOWED_EXTENSIONS = SUPPORTED_VIDEO_FORMATS.map((f) => `.${f}`);
 const ALLOWED_MIME_TYPES = [
   'video/mp4',
   'video/quicktime',
@@ -44,7 +51,7 @@ const ALLOWED_MIME_TYPES = [
 ];
 const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
 
-@ApiTags('videos')
+@ApiTags('Videos')
 @ApiBearerAuth('access-token')
 @ApiUnauthorizedResponse({ description: 'Unauthorized' })
 @ApiInternalServerErrorResponse({ description: 'Internal server error' })
@@ -55,6 +62,8 @@ export class VideoUploadController {
 
   @Post('upload')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(QueueRateLimitGuard)
+  @QueueRateLimit({ queue: 'clip-generation', maxJobs: 5 })
   @ApiOperation({
     summary: 'Upload a video file for clip generation',
     description:
@@ -75,8 +84,12 @@ export class VideoUploadController {
         },
         title: {
           type: 'string',
+          maxLength: VIDEO_TITLE_MAX,
           description: 'Optional title for the video. Defaults to the original filename.',
         },
+        description: { type: 'string', maxLength: VIDEO_DESCRIPTION_MAX, description: 'Optional description' },
+        format: { type: 'string', enum: [...SUPPORTED_VIDEO_FORMATS], description: 'Optional declared format' },
+        sourceUrl: { type: 'string', format: 'uri', description: 'Optional http(s) source URL' },
       },
       required: ['file'],
     },
@@ -95,6 +108,10 @@ export class VideoUploadController {
     description: 'File exceeds the 500 MB upload limit',
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiTooManyRequestsResponse({
+    description:
+      'Too many active clip-generation jobs for this user. Retry after the number of seconds in the Retry-After header.',
+  })
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({
@@ -143,7 +160,7 @@ export class VideoUploadController {
   )
   async uploadVideo(
     @UploadedFile() file: any,
-    @Body('title') title: string | undefined,
+    @Body() metadata: VideoUploadMetadataDto,
     @Req() req: any,
   ): Promise<UploadVideoResponseDto> {
     if (!file) {
@@ -168,7 +185,7 @@ export class VideoUploadController {
         file.path,
         file.originalname,
         userId,
-        title,
+        metadata.title,
       );
       return {
         jobId: result.jobId,

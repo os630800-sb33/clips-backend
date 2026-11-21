@@ -1,28 +1,45 @@
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsString,
+  IsStrongPassword,
+  MinLength,
+} from 'class-validator';
+import { IsNotEmpty, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
-import { IsStrongPassword } from '../validators/decorators';
+import {
+  IsValidPassword,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_REQUIREMENTS,
+} from '../validators/password-policy';
 
 export class ResetPasswordDto {
   @ApiProperty({
     description: 'Password reset token received via email',
-    example: 'a1b2c3d4e5f6...',
+    example: 'd3b07384d113edec49eaa6238ad5ff00',
+    required: true,
   })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Token must be a string' })
+  @IsNotEmpty({ message: 'Reset token is required' })
   token: string;
 
   @ApiProperty({
     description:
-      'New password. Must be at least 10 characters long and score at least 3 out of 4 ' +
-      'on the zxcvbn strength scale (0 = very weak, 4 = very strong). ' +
-      'Requests that fail this check return 400 with a JSON-encoded message containing ' +
-      '`score`, `feedback`, and `suggestions` fields, e.g. ' +
-      '`{"score":1,"feedback":["Add numbers","Add special characters"],"suggestions":"Password is too weak. Add numbers, Add special characters"}`.',
-    example: 'N3w-C0rrect-Horse-Battery!',
-    minLength: 10,
+      'New password meeting strength requirements:\n' +
+      '- Minimum 10 characters long\n' +
+      '- Minimum zxcvbn password score of 3 (scale 0-4)\n' +
+      '- Must include mixed characters (uppercase, lowercase, numbers, symbols)\n' +
+      '- Weak sequences and common phrases are rejected\n\n' +
+      'Validation failure returns a structured JSON string in error message:\n' +
+      '`{"score": 1, "feedback": ["This is a very common password"], "suggestions": "Add another word or two"}`',
+    description: `New password: ${PASSWORD_REQUIREMENTS}. Never returned in responses.`,
+    example: 'NewStr0ngP@ssw0rd!2026',
+    minLength: PASSWORD_MIN_LENGTH,
+    maxLength: PASSWORD_MAX_LENGTH,
+    format: 'password',
+    writeOnly: true,
+    required: true,
   })
-  @IsString()
-  @MinLength(10, { message: 'Password must be at least 10 characters long' })
-  @IsStrongPassword()
+  @IsValidPassword()
   newPassword: string;
 }

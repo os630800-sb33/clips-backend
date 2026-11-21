@@ -12,8 +12,9 @@ import {
 } from '@nestjs/swagger';
 import { ClipsService } from '../clips/clips.service';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { ParsePositiveIntPipe } from '../common/pipes';
 
-@ApiTags('videos')
+@ApiTags('Videos')
 @ApiBadRequestResponse({ description: 'Invalid request parameters' })
 @ApiUnauthorizedResponse({ description: 'JWT token required' })
 @ApiNotFoundResponse({ description: 'Video not found' })
@@ -25,7 +26,11 @@ export class VideosController {
 
   @Get()
   @ApiOperation({ summary: 'List user videos' })
-  @ApiResponse({ status: 200, description: 'List of videos returned' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of videos returned',
+    schema: { example: { message: 'Videos endpoint' } },
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   getVideos() {
     return { message: 'Videos endpoint' };
@@ -36,12 +41,20 @@ export class VideosController {
     summary: 'Cancel video processing',
     description: 'Cancels ongoing clip generation for a video',
   })
-  @ApiParam({ name: 'id', description: 'Video ID' })
-  @ApiResponse({ status: 200, description: 'Video processing cancelled' })
+  @ApiParam({ name: 'id', description: 'Positive integer video ID', type: Number, example: 42 })
+  @ApiResponse({
+    status: 200,
+    description: 'Video processing cancelled',
+    schema: { example: { message: 'Video 42 processing has been cancelled' } },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid video ID, not owned by user, or not cancellable',
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Video not found' })
-  async cancel(@Param('id') id: string, @Req() req: any) {
+  async cancel(@Param('id', ParsePositiveIntPipe) id: number, @Req() req: any) {
     const userId = Number(req.user?.id ?? 0);
-    return this.clipsService.cancelVideo(id, userId);
+    return this.clipsService.cancelVideo(String(id), userId);
   }
 }

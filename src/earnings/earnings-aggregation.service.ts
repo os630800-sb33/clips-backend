@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Currency, EarningsBreakdown } from './earnings.types';
 import { CurrencyConversionService } from './currency-conversion.service';
@@ -8,6 +9,61 @@ import { ConfigService } from '../config/config.service';
 export interface EarningsBreakdownResult {
   royalties: number;
   subscriptions: number;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function roundBreakdown(
+  breakdown: Record<string, number>,
+): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(breakdown).map(([platform, amount]) => [
+      platform,
+      round2(amount),
+    ]),
+  );
+}
+
+interface MonthlySummaryRecord {
+  totalAmount: number;
+  currency: string;
+  platformBreakdown: Record<string, number> | null;
+}
+
+interface MonthlySummaryReader {
+  findMany(args: {
+    where: {
+      userId: number;
+      year: number;
+      month: number;
+      currency?: string;
+    };
+    orderBy: { currency: 'asc' };
+  }): Promise<MonthlySummaryRecord[]>;
+}
+
+interface MonthlyEarningRecord {
+  amount: number;
+  currency: string | null;
+  clip: { platform: string | null } | null;
+}
+
+interface MonthlyEarningReader {
+  findMany(args: {
+    where: {
+      clip: { video: { userId: number } };
+      deletedAt: null;
+      date: { gte: Date; lt: Date };
+      currency?: string;
+    };
+    select: {
+      amount: true;
+      currency: true;
+      clip: { select: { platform: true } };
+    };
+  }): Promise<MonthlyEarningRecord[]>;
 }
 
 @Injectable()
@@ -45,13 +101,24 @@ export class EarningsAggregationService {
   }
 
   private validatePeriod(startDate: Date, endDate: Date) {
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+      throw new BadRequestException(
+        'Invalid date range: startDate and endDate must be valid ISO 8601 dates.',
+      );
+    }
     if (startDate > endDate) {
-      throw new Error('Start date must be before end date');
+      throw new BadRequestException(
+        'Invalid date range: startDate must be on or before endDate.',
+      );
     }
   }
 
   public aggregateEarnings(
-    earnings: Array<{ amount: number; currency: string; source: string | null }>,
+    earnings: Array<{
+      amount: number;
+      currency: string;
+      source: string | null;
+    }>,
     targetCurrency: Currency = Currency.USD,
   ): { total: number; breakdown: EarningsBreakdown } {
     let total = 0;
@@ -86,14 +153,18 @@ export class EarningsAggregationService {
     try {
       const cached = await this.redisService.get(cacheKey);
       if (cached) {
-        this.logger.log(`Cache hit for user ${userId} earnings total in ${targetCurrency}`);
+        this.logger.log(
+          `Cache hit for user ${userId} earnings total in ${targetCurrency}`,
+        );
         return JSON.parse(cached);
       }
     } catch (err) {
       this.logger.error(`Redis error reading cache: ${err.message}`);
     }
 
-    this.logger.log(`Cache miss for user ${userId} earnings total in ${targetCurrency}`);
+    this.logger.log(
+      `Cache miss for user ${userId} earnings total in ${targetCurrency}`,
+    );
     const earnings = await this.prisma.$transaction((tx) =>
       tx.earning.findMany({
         where: this.userEarningsWhere(userId),
@@ -108,7 +179,11 @@ export class EarningsAggregationService {
     };
 
     try {
-      await this.redisService.setex(cacheKey, this.config.earningsCacheTtlSeconds ?? 3600, JSON.stringify(result));
+      await this.redisService.setex(
+        cacheKey,
+        this.config.earningsCacheTtlSeconds ?? 3600,
+        JSON.stringify(result),
+      );
     } catch (err) {
       this.logger.error(`Redis error writing cache: ${err.message}`);
     }
@@ -192,19 +267,29 @@ export class EarningsAggregationService {
 
     const paidOut = payouts
       .filter((p) => p.status === 'completed')
-      .reduce((sum, p) => sum + this.currencyConversion.convert(
-        p.amount,
-        (p.currency as Currency) || Currency.USD,
-        targetCurrency,
-      ), 0);
+      .reduce(
+        (sum, p) =>
+          sum +
+          this.currencyConversion.convert(
+            p.amount,
+            (p.currency as Currency) || Currency.USD,
+            targetCurrency,
+          ),
+        0,
+      );
 
     const pendingPayout = payouts
       .filter((p) => p.status === 'pending' || p.status === 'processing')
-      .reduce((sum, p) => sum + this.currencyConversion.convert(
-        p.amount,
-        (p.currency as Currency) || Currency.USD,
-        targetCurrency,
-      ), 0);
+      .reduce(
+        (sum, p) =>
+          sum +
+          this.currencyConversion.convert(
+            p.amount,
+            (p.currency as Currency) || Currency.USD,
+            targetCurrency,
+          ),
+        0,
+      );
 
     const historyItems: any[] = [
       ...earnings.map((e) => ({
@@ -289,6 +374,12 @@ export class EarningsAggregationService {
     to?: string,
     currency?: string,
   ) {
+    const targetCurrency = (currency?.toUpperCase() || 'USD') as Currency;
+    if (!Object.values(Currency).includes(targetCurrency)) {
+      throw new Error(
+        `Unsupported currency: ${currency}. Supported: ${Object.values(Currency).join(', ')}`,
+      );
+    }
     const where: any = {
       clip: { video: { userId } },
       deletedAt: null,
@@ -313,9 +404,7 @@ export class EarningsAggregationService {
       },
     });
 
-    const targetCurrency = (currency?.toUpperCase() || 'USD') as Currency;
-
-    const platformMap = new Map<string, number>();
+    const platformMap = new Map<string, { amount: number; count: number }>();
 
     for (const earning of earnings) {
       const platform = earning.source || 'unknown';
@@ -325,19 +414,120 @@ export class EarningsAggregationService {
         targetCurrency,
       );
 
-      platformMap.set(platform, (platformMap.get(platform) || 0) + convertedAmount);
+      const prev = platformMap.get(platform) || { amount: 0, count: 0 };
+      platformMap.set(platform, {
+        amount: prev.amount + convertedAmount,
+        count: prev.count + 1,
+      });
     }
 
     const data = Array.from(platformMap.entries())
-      .map(([platform, amount]) => ({
+      .map(([platform, v]) => ({
         platform,
-        amount,
+        amount: v.amount,
         currency: targetCurrency,
+        totalEarnings: v.amount,
+        count: v.count,
       }))
       .sort((a, b) => b.amount - a.amount);
 
+    const totalEarnings = data.reduce((sum, d) => sum + d.amount, 0);
+
     return {
       data,
+      totalEarnings,
+      currency: targetCurrency,
+    };
+  }
+
+  async getMonthlySummary(
+    userId: number,
+    year: number,
+    month: number,
+    currency?: string,
+  ) {
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      throw new BadRequestException(
+        'Invalid year. Use YYYY between 2000-2100.',
+      );
+    }
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      throw new BadRequestException('Invalid month. Use 1-12.');
+    }
+    const normalizedCurrency = currency?.toUpperCase();
+    const currencyFilter = normalizedCurrency
+      ? { currency: normalizedCurrency }
+      : {};
+    const monthlyEarning = this.prisma.monthlyEarning as MonthlySummaryReader;
+    const summaries = await monthlyEarning.findMany({
+      where: { userId, year, month, ...currencyFilter },
+      orderBy: { currency: 'asc' },
+    });
+
+    if (summaries.length === 0) {
+      const from = new Date(Date.UTC(year, month - 1, 1));
+      const to = new Date(Date.UTC(year, month, 1));
+      const earning = this.prisma.earning as MonthlyEarningReader;
+      const earnings = await earning.findMany({
+        where: {
+          ...this.userEarningsWhere(userId),
+          date: { gte: from, lt: to },
+          ...currencyFilter,
+        },
+        select: {
+          amount: true,
+          currency: true,
+          clip: { select: { platform: true } },
+        },
+      });
+      const buckets = new Map<
+        string,
+        { totalAmount: number; platformBreakdown: Record<string, number> }
+      >();
+
+      for (const earning of earnings) {
+        const earningCurrency = (earning.currency || 'USD').toUpperCase();
+        if (normalizedCurrency && earningCurrency !== normalizedCurrency) {
+          continue;
+        }
+        const bucket = buckets.get(earningCurrency) ?? {
+          totalAmount: 0,
+          platformBreakdown: {},
+        };
+        const platform = earning.clip?.platform || 'unknown';
+        bucket.totalAmount += earning.amount;
+        bucket.platformBreakdown[platform] =
+          (bucket.platformBreakdown[platform] || 0) + earning.amount;
+        buckets.set(earningCurrency, bucket);
+      }
+
+      return {
+        userId,
+        year,
+        month,
+        items: [...buckets.entries()]
+          .sort(([currencyA], [currencyB]) =>
+            currencyA.localeCompare(currencyB),
+          )
+          .map(([earningCurrency, bucket]) => ({
+            totalAmount: round2(bucket.totalAmount),
+            currency: earningCurrency,
+            platformBreakdown: roundBreakdown(bucket.platformBreakdown),
+          })),
+        generated: false,
+      };
+    }
+
+    return {
+      userId,
+      year,
+      month,
+      items: summaries.map((summary) => ({
+        totalAmount: summary.totalAmount,
+        currency: summary.currency,
+        platformBreakdown: roundBreakdown(summary.platformBreakdown ?? {}),
+      })),
+      generated: true,
     };
   }
 
@@ -349,12 +539,12 @@ export class EarningsAggregationService {
       },
     });
 
-    if (!earning || earning.clip.video.userId !== userId) {
-      throw new Error(`Earning ${earningId} not found`);
-    }
-
-    if (earning.deletedAt !== null) {
-      throw new Error(`Earning ${earningId} not found`);
+    if (
+      !earning ||
+      earning.clip.video.userId !== userId ||
+      earning.deletedAt !== null
+    ) {
+      throw new NotFoundException(`Earning ${earningId} not found`);
     }
 
     await this.prisma.earning.update({
@@ -363,8 +553,46 @@ export class EarningsAggregationService {
     });
 
     await this.invalidateUserEarningsCache(userId);
-    this.logger.log(`Soft-deleted earning ${earningId} for user ${userId} and invalidated cache`);
+    this.logger.log(
+      `Soft-deleted earning ${earningId} for user ${userId} and invalidated cache`,
+    );
 
     return { message: 'Earning deleted successfully' };
+  }
+
+  /**
+   * Admin recovery: clear deletedAt so the earning re-enters normal queries
+   * and aggregation jobs.
+   */
+  async restore(earningId: number) {
+    const earning = await this.prisma.earning.findUnique({
+      where: { id: earningId },
+      include: {
+        clip: { include: { video: { select: { userId: true } } } },
+      },
+    });
+
+    if (!earning) {
+      throw new NotFoundException(`Earning ${earningId} not found`);
+    }
+
+    if (earning.deletedAt === null) {
+      throw new NotFoundException(`Earning ${earningId} is not soft-deleted`);
+    }
+
+    const restored = await this.prisma.earning.update({
+      where: { id: earningId },
+      data: { deletedAt: null },
+    });
+
+    const ownerId = earning.clip.video.userId;
+    await this.invalidateUserEarningsCache(ownerId);
+    this.logger.log(`Restored earning ${earningId} for user ${ownerId}`);
+
+    return {
+      message: 'Earning restored successfully',
+      id: restored.id,
+      deletedAt: restored.deletedAt,
+    };
   }
 }

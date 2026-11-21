@@ -9,10 +9,11 @@ This document is the authoritative reference for the ClipCash REST API. It cover
 ## Table of Contents
 
 1. [Base URL & Versioning](#base-url--versioning)
-2. [Authentication](#authentication)
-3. [Common Headers](#common-headers)
-4. [Common Error Responses](#common-error-responses)
-5. [Endpoints](#endpoints)
+2. [Contract testing](#contract-testing)
+3. [Authentication](#authentication)
+4. [Common Headers](#common-headers)
+5. [Common Error Responses](#common-error-responses)
+6. [Endpoints](#endpoints)
    - [Auth](#auth)
    - [Users](#users)
    - [Videos](#videos)
@@ -23,11 +24,11 @@ This document is the authoritative reference for the ClipCash REST API. It cover
    - [NFT / Mint](#nft--mint)
    - [Subscriptions](#subscriptions)
    - [Health & Metrics](#health--metrics)
-6. [Workflows](#workflows)
+7. [Workflows](#workflows)
    - [Clip Curation](#clip-curation-workflow)
    - [NFT Minting](#nft-minting-workflow)
-7. [Pagination](#pagination)
-8. [API Versioning](#api-versioning)
+8. [Pagination](#pagination)
+9. [API Versioning](#api-versioning)
 
 ---
 
@@ -39,6 +40,33 @@ This document is the authoritative reference for the ClipCash REST API. It cover
 | Production | `https://api.clipcash.app` (example) |
 
 The API does **not** currently use URL versioning (e.g. `/v1/`). All endpoints are served from the root path.
+
+## Contract testing
+
+Swagger is the API reference; Pact checks the HTTP behavior consumed by the
+frontend. The consumer examples are in
+[`src/tests/pact/api-contract.pact.spec.ts`](../src/tests/pact/api-contract.pact.spec.ts)
+and cover authentication, clips, videos, earnings, wallets, payouts, and NFT
+mint enqueue. Pact writes the consumer contract to
+`src/tests/pact/pacts/clips-frontend-clips-backend-api.json`.
+
+The provider suite starts the real Nest controllers with isolated service
+fixtures, verifies the generated Pact file, checks Swagger request/response
+DTO and bearer-auth metadata, and exercises invalid request bodies. No external
+database, Redis, or Pact Broker is required.
+
+Run both sides locally with:
+
+```sh
+npm run test:contract
+```
+
+The consumer suite must run before provider verification because it generates
+the Pact file. For an intentional API change, update the DTO and its Swagger
+decorators first, then update the consumer interaction and regenerate the Pact
+file with the command above. Review the generated contract with the code change.
+The GitHub Actions contract workflow runs these same steps for pushes and pull
+requests; a provider mismatch fails the check.
 
 ---
 
@@ -155,8 +183,19 @@ Register a new user with email and password.
 
 ```json
 {
-  "accessToken": "eyJhbGci...",
-  "refreshToken": "eyJhbGci..."
+  "user": {
+    "id": 1,
+    "email": "user@example.com",
+    "name": "Jane Doe",
+    "picture": null,
+    "mfaEnabled": false,
+    "emailVerified": true
+  },
+  "tokens": {
+    "accessToken": "eyJhbGci...",
+    "refreshToken": "eyJhbGci..."
+  },
+  "csrfToken": "..."
 }
 ```
 
@@ -229,7 +268,7 @@ Returns the authenticated user's profile, including a masked `stellarPublicKey`.
   "email": "user@example.com",
   "name": "Jane Doe",
   "role": "user",
-  "stellarPublicKey": "GC6X****UTZF3",
+  "stellarPublicKey": "GABF...KJ93XD",
   "walletType": "custodial",
   "showOnLeaderboard": false
 }
@@ -245,7 +284,7 @@ Generate a custodial Stellar wallet for the authenticated user.
 
 ```json
 {
-  "stellarPublicKey": "GC6X****UTZF3",
+  "stellarPublicKey": "GABF...KJ93XD",
   "walletType": "custodial"
 }
 ```
@@ -457,7 +496,7 @@ Set the NFT royalty in basis points (BPS) for a clip. Range: 0–1500 (0–15%).
 
 All wallet endpoints require `Authorization: Bearer <token>`.
 
-> Wallet addresses are **partially masked** in all responses (e.g. `******KPRQ6A`).
+> Wallet addresses are **partially masked** in all responses (e.g. `GABF...KJ93XD`).
 
 #### `GET /wallets`
 
@@ -469,7 +508,7 @@ List all wallets for the authenticated user.
 [
   {
     "id": 1,
-    "address": "******KPRQ6A",
+    "address": "GABF...KJ93XD",
     "chain": "stellar",
     "type": "freighter",
     "connectedAt": "2026-08-01T10:00:00.000Z"
@@ -651,7 +690,7 @@ Get available balance for payout. Formula: `totalEarned - totalPaidOut - totalPe
 
 #### `POST /payouts/request`
 
-Request a payout.
+Create a payout request for the authenticated user. The amount must meet the configured minimum/maximum and not exceed the user's available earnings balance. `method` must be `stellar` or `fiat`; a Stellar request requires an active Stellar wallet, while a fiat request requires a default payout method. The response includes the created payout's initial status (`approved` for amounts below the manual-review threshold, otherwise `under_review`).
 
 **Request body:**
 
@@ -659,14 +698,59 @@ Request a payout.
 {
   "amount": 100.00,
   "currency": "USD",
-  "method": "stellar",
-  "walletId": 1
+  "method": "stellar"
 }
 ```
 
-**Response `201`:** Created payout object.
+**Response `201`:**
 
-**Response `400`:** Amount below minimum (`MIN_PAYOUT_USD`) or exceeds available balance.
+```json
+{
+  "payoutId": "payout_123",
+  "id": 123,
+  "amount": 100.00,
+  "currency": "USD",
+  "method": "stellar",
+  "status": "approved",
+  "feeAmount": 1.00,
+  "finalAmount": 99.00,
+  "createdAt": "2026-11-20T03:00:00.000Z"
+}
+```
+
+`destinations` may be supplied instead of `method` to split the payout between fiat and Stellar destinations. Each destination uses either `percentage` or `amount`; the percentages must sum to 100, or the amounts must sum to the request amount.
+
+**Response `400`:** Invalid request fields or payout method, amount below the configured minimum, amount above the configured maximum, insufficient available balance, or missing payout destination.
+
+**Response `401`:** Missing or invalid bearer token.
+
+**Response `409`:** The user already has an open payout request.
+
+---
+
+#### `GET /payouts`
+
+List the authenticated user's payout records. Supports optional `status`, `page` (default `1`), and `limit` (default `20`, maximum `100`) query parameters.
+
+**Response `200`:** Paginated payout objects with status and transaction/confirmation details.
+
+**Response `400`:** Invalid status or pagination query parameter.
+
+**Response `401`:** Missing or invalid bearer token.
+
+---
+
+#### `GET /payouts/:id`
+
+Get one payout by its integer ID. Only payouts owned by the authenticated user are returned.
+
+**Response `200`:** Payout details including current status, fee/net amount, and transaction/confirmation details when available.
+
+**Response `400`:** The ID is not a valid integer.
+
+**Response `401`:** Missing or invalid bearer token.
+
+**Response `404`:** Payout does not exist or is not owned by the authenticated user.
 
 ---
 
@@ -714,6 +798,85 @@ Download a payout receipt PDF (only available for completed payouts).
 ### NFT / Mint
 
 All mint endpoints require `Authorization: Bearer <token>`.
+
+#### `POST /nfts/:tokenId/burn`
+
+Prepare an unsigned burn transaction. The authenticated user must own the clip, and `walletAddress` must be the on-chain NFT owner and signer.
+
+```json
+{
+  "walletAddress": "GC6X2Y3ZQZFXBABKHOKSAVHOJ7NDGQBZC7XT2M6RCFPEHVGT7JXOTUZF",
+  "refundRoyalties": true
+}
+```
+
+`refundRoyalties` defaults to `false`. When enabled, the response includes the configured royalty recipient and the current unclaimed balance as an exact decimal string in stroops. This is an estimate at preparation time; the contract must atomically re-read and refund the balance, clear it, emit `Refunded`, and prevent replay when the transaction executes.
+
+**Response `200`:** Unsigned transaction XDR, token ID, required signer, contract/network, refund option, recipient, and estimated refund amount.
+
+**Responses:** `400` invalid wallet or royalty data; `401` missing/invalid bearer JWT; `403` authenticated user or wallet is not the owner; `404` clip not found; `409` token is already burned or contract refund state conflicts.
+
+### NFT approvals (SEP-0050 draft interface)
+
+#### `POST /nfts/tokens/:tokenId/approve`
+
+Prepare an unsigned per-token approval transaction. `liveUntilLedger` is a required positive `u32` ledger number. Pass an empty or omitted `spenderAddress`, or the owner's own address, to revoke the approval.
+
+```json
+{
+  "ownerAddress": "GC6XOTK6L6LGBKIWH3IRUZPVUY4COGEMW4J5YINOSPKO27YKTUUHTZF3",
+  "spenderAddress": "GDESTINATION...",
+  "liveUntilLedger": 1234567
+}
+```
+
+#### `POST /nfts/approvals/operator`
+
+Prepare an unsigned collection-wide operator approval. Set `liveUntilLedger` to `0` to revoke; otherwise it is the expiry ledger.
+
+```json
+{
+  "ownerAddress": "GC6XOTK6L6LGBKIWH3IRUZPVUY4COGEMW4J5YINOSPKO27YKTUUHTZF3",
+  "operatorAddress": "GDESTINATION...",
+  "liveUntilLedger": 1234567
+}
+```
+
+Both endpoints return an unsigned transaction XDR for the wallet to sign. They use the SEP-0050 approval function shapes; the configured deployed contract must expose the matching methods. SEP-0050 is a draft and contract-level compatibility is not verified in this repository.
+
+### NFT Freeze Administration
+
+Freeze administration endpoints require `x-admin-secret: <ADMIN_SECRET>`. The request body supplies the Stellar admin wallet that will sign the returned unsigned transaction; the NFT contract independently authorizes that wallet when the transaction is submitted.
+
+#### `POST /admin/nfts/:tokenId/freeze`
+
+Prepare an unsigned `freeze(token_id)` Soroban transaction for an existing NFT.
+
+#### `POST /admin/nfts/:tokenId/unfreeze`
+
+Prepare an unsigned `unfreeze(token_id)` Soroban transaction for a frozen NFT.
+
+Both POST requests use this body:
+
+```json
+{
+  "adminAddress": "GADMIN6L6LGBKIWH3IRUZPVUY4COGEMW4J5YINOSPKO27YKTUUHTZF3"
+}
+```
+
+**Response `200`:** Unsigned transaction XDR, action, token ID, contract ID, and network. The admin wallet must sign and submit the XDR before the on-chain state changes.
+
+**Response `403`:** Missing or invalid `x-admin-secret`. The Soroban contract also enforces contract-admin authorization when the signing wallet submits the transaction.
+
+**Response `404`:** Token ID is not minted.
+
+**Response `409`:** Freeze requested for an already-frozen NFT, or unfreeze requested for an unfrozen NFT.
+
+The Soroban contract source and WASM are maintained outside this repository. Deploy a contract version that stores the per-token freeze state, emits freeze/unfreeze events, exposes `is_frozen(token_id)`, and rejects transfers of frozen tokens before enabling these endpoints.
+
+#### `GET /nfts/:tokenId/freeze-status`
+
+Read the token's current on-chain freeze status. Returns `{ "tokenId": 42, "frozen": false }`; returns `404` when the token does not exist.
 
 #### `POST /nft/prepare-mint`
 

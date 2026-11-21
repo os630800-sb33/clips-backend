@@ -1,4 +1,4 @@
-import { Injectable, ExecutionContext } from '@nestjs/common';
+import { ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
@@ -6,7 +6,7 @@ import { throwUnauthorized } from '../../common/helpers/auth-error.helper';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
-  constructor(private reflector: Reflector) {
+  constructor(private readonly reflector: Reflector) {
     super();
   }
 
@@ -16,11 +16,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       context.getClass(),
     ]);
 
-    if (isPublic) {
-      return true;
-    }
-
-    return super.canActivate(context);
+    return isPublic ? true : super.canActivate(context);
   }
 
   handleRequest<TUser>(err: unknown, user: TUser): TUser {
@@ -31,6 +27,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         reason: err instanceof Error ? err.message : undefined,
       });
     }
+
     return user;
   }
 }
